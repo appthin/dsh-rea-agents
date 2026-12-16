@@ -1,6 +1,6 @@
 {
   "name": "dsh-rea-agents",
-  "version": "1.0.8",
+  "version": "1.0.11",
   "description": "Pinned-version REA for DeepSeek Harness: installs rea-agents locally, starts its MCP server from that pinned copy, and upgrades only when you press Update.",
   "license": "MIT",
   "author": "appthin (https://github.com/appthin)",
@@ -55,16 +55,9 @@
     "jadx",
     "apktool"
   ],
-  "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.1.6-alpha.1 <0.2.0-0 || >=0.2.0-rc.1 <0.3.0-0"
-  },
-  "peerDependenciesMeta": {
-    "@deepseek-ai/dsh": {
-      "optional": true
-    }
-  },
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=22.19.0",
+    "dsh": ">=0.2.0-0"
   },
   "dsh": {
     "bundle": {

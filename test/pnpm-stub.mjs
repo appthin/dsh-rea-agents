@@ -13,9 +13,12 @@
  *   responses.json — an array of replies; the first is consumed per call
  *   install.json   — optional { version } to materialise on disk for that reply
  *
- * Each reply is { code?, stdout?, stderr?, install? }. When every reply is
- * consumed the stub exits 0 with no output, so a test never hangs on a
- * mis-declared number of invocations.
+ * Each reply is { code?, stdout?, stderr?, install?, delayMs? }. `delayMs` holds
+ * the stub open before answering, which is how a test reproduces a slow first
+ * install without a real registry: the point of that case is that the action
+ * route must acknowledge *before* pnpm finishes. When every reply is consumed
+ * the stub exits 0 with no output, so a test never hangs on a mis-declared
+ * number of invocations.
  */
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -43,6 +46,15 @@ appendFileSync(
 
 const reply = replies.shift() ?? { code: 0, stdout: '', stderr: '' }
 writeFileSync(indexPath, JSON.stringify(replies))
+
+/** Wait out `reply.delayMs`, so a test can prove the host answered first. */
+async function holdOpen() {
+  const delay = Number(reply.delayMs ?? 0)
+  if (!Number.isFinite(delay) || delay <= 0) return
+  await new Promise(resolve => setTimeout(resolve, delay))
+}
+
+await holdOpen()
 
 if (reply.install !== undefined) {
   const pkgDir = join(process.cwd(), 'node_modules', 'rea-agents')

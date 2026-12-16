@@ -6,6 +6,92 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.0.11] - 2026-12-16
+
+### Fixed
+
+- **点「安装」报 `failed to fetch`。** 这不是 pnpm 的问题，也不是权限问题，而是
+  **请求本身把连接握死了**：`/install` 要 `await` 整个 pnpm 过程（首次安装实测 32.6 秒），
+  期间一个字节都不写给浏览器，传输层判定请求失效并断开，于是浏览器报 `failed to fetch`。
+
+  最误导的地方在于**安装其实是成功的**：包已经落到
+  `node_modules/rea-agents`，`pin.json` 也写好了，pnpm 的退出码是 1 仅仅因为
+  `ERR_PNPM_IGNORED_BUILDS`（可选的 `frida` 构建脚本被扣留）。用户看到的却是网络失败。
+
+  修法是把动作改成**后台任务**：`/install`、`/update`、`/unpin` 立即回
+  `202 { started: true, job }`，真正的 pnpm 在宿主里继续跑；页面轮询 `/job?id=…`
+  拿到结果与从磁盘重读的状态。实测确认回执从 **32.6 秒降到 38 毫秒**，
+  任务最终 `ok: true`、`installed: 7.1.0`。
+
+  这也顺带修正了一处旧假设：卡片本来就以**磁盘为准**（动作后重读 `/state`），
+  异步化正是把这个已有设计贯彻到底——回执只是一条可能丢失的消息，不是结论。
+
+### Changed
+
+- `/install`、`/update`、`/unpin` 由 `200` 改为 `202` 回执 + 轮询。回执里带
+  `job` 与当前 `state`，轮询接口是 `GET /rea-agents/job?id=<job>`。
+- 任务保留**完整结果**（`exempted`、`offenders`、`withheldBuilds` 等），
+  不是裁剪过的子集——这些字段是页面要展示的，丢掉会变成只有测试才发现的 `undefined`。
+
+### Added
+
+- 回归测试：**长动作必须在 pnpm 结束前就回执**（用带 `delayMs` 的 stub 证明），
+  以及**未知 job id 必须明说 404**，不能被读成「已完成且成功」。
+
+## [1.0.10] - 2026-12-16
+
+### Fixed
+
+- **Desktop 上「检测最新版本」和「安装」都报 `pnpm reported a failure`。**
+  真实原因是一直在找 PATH 上的 `pnpm`，而 Desktop 的宿主进程由 Electron 启动，
+  PATH 上根本没有 pnpm。诊断记录（宿主进程实测）是
+  `pnpmCommand=pnpm bundledPnpm=null`，stderr 为
+  `'pnpm' 不是内部或外部命令，也不是可运行的程序或批处理文件`。
+
+  两个错误叠在一起：
+
+  1. **内置 pnpm 的探测路径算错了。** Desktop 的 pnpm 在
+     `<安装目录>\resources\runtime\<名字>\dependencies\pnpm\bin\`，
+     是**可执行文件下一层的 `resources`**，而不是旁边。旧代码只试
+     `execPath` 同级和 `DSH_INSTALL_DIR` 祖先——而后者在 Desktop 宿主进程里
+     **根本没有导出**，所以两条路都落空，退回裸 `pnpm`。现在把
+     `<exe目录>\resources` 纳入候选，并统一枚举 `runtime\` 下任意名字的子目录。
+
+  2. **「找不到命令」只匹配了英文。** cmd 的这条消息随系统语言变化，
+     中文系统上是「不是内部或外部命令」，且在捕获到的输出里已被 GBK 解码成乱码，
+     连中文子串都不存在。分类器改为只看**与语言无关的形状**：stdout 为空、
+     stderr 里出现了 `ERR_PNPM_*` 以外的内容、且命令名带引号。真实 pnpm 错误
+     带 `ERR_PNPM_*` 码，因此不会被误判成「缺少 pnpm」。
+
+  顺带修正执行方式：Desktop 的 `process.execPath` 是 Electron 主程序，跑 `.mjs`
+  必须带上 `ELECTRON_RUN_AS_NODE=1`，否则会另起一个 GUI 实例并静默退出 0。
+
+### Added
+
+- 回归测试：**本地化/乱码的「找不到命令」仍要给出 `DSH_PNPM_PATH` 提示**，
+  以及**真实 `ERR_PNPM_*` 错误不得被误报成缺少 pnpm**。
+  后者是这个宽判据的反向约束，缺了它就会把「版本不存在」说成「去装 pnpm」。
+
+## [1.0.9] - 2026-12-16
+
+### Fixed
+
+- **DSH 0.3.0-rc.2 上插件被拒绝安装。** 报错是
+  `Plugin dsh-rea-agents@1.0.8 is incompatible with dsh 0.3.0-rc.2`，原因是
+  `peerDependencies` 的上界还停在 `<0.3.0-0`，把整个 0.3 线排除在外。
+
+  这不是「真的不兼容」，而是声明过时。逐项核对过本插件用到的每个接口在
+  0.3.0-rc.2 上仍然存在：`webServer.register` 的 prefix 路由、`ctx.profileContext.dir`、
+  `plugins.bundle.config` 插槽及其 `locale` 选项、MCP 客户端的
+  `serverName`/`transport`/`command`/`args`/`env`/`failOnStartupError` 字段。
+  上界改为 `<0.4.0-0`，保留显式上界，0.4 仍需重新审一次才能放开。
+
+### Added
+
+- 回归测试：**声明的 DSH 区间必须放行实测版本**，且必须保留显式上界。
+  区间写窄了插件会被拒装，写宽了会被装到没人验证过的 harness 上，两种都是
+  静默失败，所以现在由测试盯着。已确认把区间改回旧值该测试会失败。
+
 ## [1.0.8] - 2026-10-19
 
 ### Fixed

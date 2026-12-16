@@ -36,8 +36,8 @@ network path.
 
 ## Installation
 
-**Requirements:** DSH >= 0.1.6-alpha.1 and < 0.3.0 (declared explicitly against the prerelease
-branches). The plugin itself requires Node >= 22.19.0; `rea-agents` declares
+**Requirements:** DSH greater than V0.2.0 (i.e. `>=0.2.0-0`, including later releases such as
+0.3.0-rc.2, which is verified). The plugin itself requires Node >= 22.19.0; `rea-agents` declares
 `^22.19.0 || ^24.11.0 || >=26.0.0`, and the card reports a mismatch before you install.
 
 ### Option 1: install from the Plugins page (Desktop)
@@ -70,6 +70,17 @@ Restart dsh afterwards (or wait for the profile to hot-reload); the controls app
 The plugin only pins REA, watches its version and opens the MCP connection. **Installing REA itself
 takes one more press of Install on the card**, which writes the dependency, runs
 `pnpm add rea-agents@<version> --save-exact`, and records what was pinned.
+
+> **The first install takes a while, and that is expected.** After you press Install the button goes
+> busy and the card does not show a result immediately: the first run resolves, downloads and unpacks
+> the whole `rea-agents` dependency tree, measured at roughly 30 seconds. When the copy is already in
+> the store it finishes in a few seconds. The plugin starts the work within tens of milliseconds of
+> the request and runs it in the background, polling until the version appears or the job fails. Do
+> not press Install a second time just because nothing has come back yet.
+
+Because every action re-reads the state **from disk** when it finishes, a page reload or a lost
+response cannot leave the card showing a stale version: what it displays is always the copy on disk,
+not a reply that may have expired.
 
 ### Verifying
 
@@ -124,6 +135,7 @@ on brings both back, and changing it needs no restart.
 | **Refresh** | Re-reads the on-disk state |
 | **Version comparison** | Current, registry latest, profile declaration and Node version, side by side |
 | **Localization** | A picker in the card's corner sets **Follow interface / 中文 / English** for this section; the choice is remembered in the browser |
+| **Background execution** | Install, Update and Uninstall REA return at once while pnpm runs in the background and the card polls for progress, so a long install cannot fail on a request timeout |
 | **After an action** | The state is re-read from disk, so a manual Refresh is not needed to see the new version |
 
 The version on the card is **read back from disk after every action**, so what you see is the copy the
@@ -195,7 +207,12 @@ REA_WABT_BIN_DIRECTORY = D:\tools\wabt\bin
 
 > The MCP child process runs with a **scrubbed** environment (credential-shaped names and stale `DSH_*`
 > variables are removed). The variables above are not in that scrubbed set and are inherited normally.
-> When pnpm is not on PATH, point `DSH_PNPM_PATH` at the pnpm executable.
+>
+> pnpm is resolved in order: `DSH_PNPM_PATH` → `pnpm` on PATH → **the pnpm DSH ships** (what Desktop
+> uses). Desktop's host process is started by Electron with no pnpm on PATH, and it **does not export
+> `DSH_INSTALL_DIR`**, so the plugin locates pnpm relative to its own executable:
+> `<install>\resources\runtime\<name>\dependencies\pnpm\bin\`. Setting `DSH_PNPM_PATH` is only needed
+> when the harness ships no pnpm either.
 
 ## What is pinned, and where it is written
 

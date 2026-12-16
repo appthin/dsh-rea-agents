@@ -93,7 +93,35 @@ function mount(dir) {
       end(chunk) { text += String(chunk ?? '') },
     }
     await handler(request, response)
-    return { status, body: text === '' ? undefined : JSON.parse(text) }
+    const answer = { status, body: text === '' ? undefined : JSON.parse(text) }
+
+    // A long action answers 202 and finishes host-side; follow it the way the
+    // card does, so every test still asserts the real end state rather than the
+    // acknowledgement. Without this the suite would silently begin passing on
+    // "started" replies and stop checking whether anything actually landed.
+    if (answer.status === 202 && answer.body && typeof answer.body.job === 'string') {
+      const final = await waitForJob(answer.body.job)
+      return { status: 202, body: { ...answer.body, ...final } }
+    }
+    return answer
+  }
+
+  /** Poll a job to completion, bounded so a hung job fails the test instead of freezing it. */
+  const waitForJob = async (jobId) => {
+    const startedAt = Date.now()
+    for (;;) {
+      const request = Readable.from([])
+      request.method = 'GET'
+      request.url = `/rea-agents/job?id=${encodeURIComponent(jobId)}`
+      request.socket = { remoteAddress: '127.0.0.1' }
+      let text = ''
+      const response = { writeHead() {}, end(chunk) { text += String(chunk ?? '') } }
+      await handler(request, response)
+      const payload = JSON.parse(text)
+      if (payload.running === false) return payload
+      if (Date.now() - startedAt > 60_000) throw new Error(`job ${jobId} did not finish`)
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
   }
   return { call, effects }
 }
@@ -573,6 +601,272 @@ await test('an unparsable refusal never becomes a command-line flag', async () =
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+await test('a missing pnpm is named, not reported as a generic failure', async () => {
+  // Desktop starts the host with a PATH that carries no pnpm, so the lookup died
+  // with "'pnpm' is not recognized ..." and the page showed "pnpm reported a
+  // failure" — a sentence that suggests the registry or the request was at
+  // fault. The cause is only ever where pnpm was looked for, so it gets its own
+  // message naming the one setting that fixes it.
+  const dir = await makeProfile()
+  const stub = await makeStub(dir, [
+    {
+      code: 1,
+      stderr: "'pnpm' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n",
+    },
+  ])
+  try {
+    const { call } = mount(dir)
+    const answer = await call('/check', {}, 'POST')
+    assert.equal(answer.body.ok, false)
+    assert.match(
+      String(answer.body.reason),
+      /DSH_PNPM_PATH/u,
+      `a missing pnpm must name DSH_PNPM_PATH, got ${JSON.stringify(answer.body.reason)}`,
+    )
+    assert.doesNotMatch(
+      String(answer.body.reason),
+      /^pnpm reported a failure$/u,
+      'a missing pnpm must not fall through to the generic sentence',
+    )
+    const calls = await stubCalls(stub)
+    assert.equal(calls.length, 1, 'the lookup is attempted exactly once')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+await test('a localized missing-pnpm message is still recognized', async () => {
+  // The first fix for the missing-pnpm case matched English cmd output only.
+  // The live failure arrived on a Chinese Windows install, where cmd answers
+  // "'pnpm' 不是内部或外部命令，也不是可运行的程序或批处理文件" — and in the
+  // captured output the bytes were GBK-mangled into replacement characters, so
+  // no Chinese substring survived either. The classifier therefore keys on the
+  // locale-independent facts: empty stdout, no ERR_PNPM_* code, and the command
+  // name quoted in stderr. This asserts that shape, using the mangled text the
+  // host actually recorded.
+  const dir = await makeProfile()
+  const mangled = "'pnpm' \u951f\u65a4\u62f7\u951f\u65a4\u62f7\u951f\u8282\u8be7"
+    + "\u951f\u65a4\u62f7\u951f\u89e3\u90e8\u951f\u65a4\u62f7\u951f\u7b4b\uff0c"
+    + "\u4e5f\u951f\u65a4\u62f7\u951f\u65a4\u62f7\u89d2\u5320\u53ef\u951f\u65a4\u62f7"
+    + "\u951f\u65a4\u62f7\u53eb\u7684\u7b79\u951f\u65a4\u62f7\r\n"
+  const stub = await makeStub(dir, [{ code: 1, stderr: mangled }])
+  try {
+    const { call } = mount(dir)
+    const answer = await call('/check', {}, 'POST')
+    assert.equal(answer.body.ok, false)
+    assert.match(
+      String(answer.body.reason),
+      /DSH_PNPM_PATH/u,
+      `localized/mangled output must still name DSH_PNPM_PATH, got ${JSON.stringify(answer.body.reason)}`,
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+await test('a real pnpm error is not mistaken for a missing binary', async () => {
+  // The locale-independent check is broad, so the one thing it must never do is
+  // swallow a genuine pnpm error and tell the user to install pnpm. A pnpm that
+  // ran names its own failures with an ERR_PNPM_* code and writes them to stderr
+  // with an empty stdout, which is exactly the shape the missing-pnpm check sees.
+  const dir = await makeProfile()
+  const stub = await makeStub(dir, [
+    {
+      code: 1,
+      stderr: ' ERR_PNPM_NO_MATCHING_VERSION  No matching version found for rea-agents@9.9.9\n'
+        + 'For help, run: pnpm help view\n',
+    },
+  ])
+  try {
+    const { call } = mount(dir)
+    const answer = await call('/check', {}, 'POST')
+    assert.equal(answer.body.ok, false)
+    assert.doesNotMatch(
+      String(answer.body.reason),
+      /could not be found/u,
+      `a registry error must not be reported as a missing pnpm, got ${JSON.stringify(answer.body.reason)}`,
+    )
+    assert.match(
+      String(answer.body.reason),
+      /no such version/u,
+      'the registry error keeps its own explanation',
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+await test('a long install answers immediately instead of holding the connection', async () => {
+  // The browser reported `failed to fetch` on a first install. The cause was the
+  // action route itself: it awaited pnpm and only then wrote a response, so the
+  // request produced no bytes for the ~30 s pnpm takes to unpack rea-agents, and
+  // the transport gave up. A successful install was therefore reported as a
+  // network failure while the package sat on disk.
+  //
+  // The route must acknowledge immediately and do the work in the background.
+  // This asserts the acknowledgement arrives while pnpm is still running, which
+  // is the property that failed — not merely that a job id comes back.
+  const dir = await makeProfile()
+  const stub = await makeStub(dir, [
+    { code: 0, stdout: 'dependencies:\n+ rea-agents 7.1.0\n', install: { version: '7.1.0' }, delayMs: 1500 },
+  ])
+  try {
+    let handler
+    const ctx = {
+      webServer: { register(route) { handler = route.handler; return () => {} } },
+      get(name) {
+        if (name === 'profileContext') return { dir, patchPath: join(dir, 'cordis.patch.yml') }
+        return undefined
+      },
+      effect(factory) { factory() },
+    }
+    plugin.apply(ctx)
+
+    const issue = async (url, method, body) => {
+      const payload = body === undefined ? '' : JSON.stringify(body)
+      const request = Readable.from(payload === '' ? [] : [Buffer.from(payload, 'utf8')])
+      request.method = method
+      request.url = url
+      request.socket = { remoteAddress: '127.0.0.1' }
+      let status = 0
+      let text = ''
+      const response = {
+        writeHead(code) { status = code },
+        end(chunk) { text += String(chunk ?? '') },
+      }
+      await handler(request, response)
+      return { status, body: text === '' ? undefined : JSON.parse(text) }
+    }
+
+    const startedAt = Date.now()
+    const answer = await issue('/rea-agents/install', 'POST', { version: '7.1.0' })
+    const elapsed = Date.now() - startedAt
+
+    assert.equal(answer.status, 202, 'a long action must acknowledge with 202')
+    assert.equal(answer.body.started, true)
+    assert.equal(typeof answer.body.job, 'string', 'the acknowledgement must carry a job id')
+    assert.ok(
+      elapsed < 1200,
+      `the acknowledgement must not wait for pnpm (took ${elapsed} ms against a 1500 ms stub)`,
+    )
+
+    // Polling reports the job as running before it finishes, then resolves with
+    // the same outcome the synchronous route used to return.
+    const first = await issue(`/rea-agents/job?id=${answer.body.job}`, 'GET')
+    assert.equal(first.status, 200)
+    assert.equal(first.body.running, true, 'the job is still running right after acknowledgement')
+    assert.equal(first.body.state.installed, null, 'nothing is installed yet')
+
+    let final = null
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const poll = await issue(`/rea-agents/job?id=${answer.body.job}`, 'GET')
+      if (poll.body.running === false) { final = poll.body; break }
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    assert.ok(final !== null, 'the job must finish')
+    assert.equal(final.ok, true, `the job must report success, got ${JSON.stringify(final.reason)}`)
+    assert.equal(final.state.installed.version, '7.1.0')
+    assert.deepEqual(final.withheldBuilds, [], 'a clean stub install withholds nothing')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+await test('an unknown job id is reported, not treated as success', async () => {
+  // The card polls by id. A vanished job (host restarted, history trimmed) must
+  // answer plainly rather than returning `running: false` with no verdict, which
+  // a caller could read as "finished successfully".
+  const dir = await makeProfile()
+  try {
+    const { call } = mount(dir)
+    const answer = await call('/job?id=job-does-not-exist')
+    assert.equal(answer.status, 404)
+    assert.equal(answer.body.ok, false)
+    assert.match(String(answer.body.reason), /no such job/u)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+await test('the declared DSH range admits the release this plugin is verified on', async () => {
+  // The range is a promise about which harness versions the plugin was checked
+  // against, and getting it wrong has exactly two failure modes: too narrow and
+  // the plugin is refused on a harness it works on, too wide and it is installed
+  // onto one nobody tested. Both are silent until a user hits them, so the two
+  // facts that must agree — the declared range, and the version recorded in the
+  // docs as verified — are asserted here.
+  const { readFile } = await import('node:fs/promises')
+  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  // `engines.dsh` is authoritative: when present, DSH ignores peerDependencies
+  // for version compatibility. It is the single source of truth for the range.
+  const range = manifest.engines?.dsh
+  assert.equal(typeof range, 'string', 'the plugin must declare an engines.dsh range')
+
+  // 0.3.0-rc.2 is the release this plugin half was audited against: the
+  // `webServer.register` prefix route, `ctx.profileContext.dir`, the
+  // `plugins.bundle.config` slot and its `locale` option, and the MCP client's
+  // `serverName`/`transport`/`command`/`args`/`env`/`failOnStartupError` fields
+  // all still exist there. The range has to admit it.
+  const verified = '0.3.0-rc.2'
+  const admitted = satisfiesRange(verified, range)
+  assert.ok(admitted, `the declared range ${JSON.stringify(range)} must admit ${verified}`)
+
+  // The plugin supports everything above 0.2.0 (including later prereleases
+  // such as 0.3.0-rc.2), so the range is intentionally open-ended: no upper bound.
+  assert.doesNotMatch(range, /<\d/u, 'the range must not impose an upper bound')
+})
+
+/**
+ * Decide whether one version satisfies a range, using the same comparator the
+ * harness applies (`includePrerelease`, so `0.3.0-rc.2` can be admitted by a
+ * range built from prerelease bounds).
+ *
+ * Implemented here rather than imported so the suite keeps working on a machine
+ * with no `semver` installed; it reads the `||`-separated `>=`/`<` form the
+ * manifest actually declares.
+ */
+function satisfiesRange(version, range) {
+  const parse = (text) => {
+    const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/u.exec(text.trim())
+    if (match === null) return null
+    return {
+      major: Number(match[1]),
+      minor: Number(match[2]),
+      patch: Number(match[3]),
+      // A prerelease sorts below its release, so it compares as a lower tuple.
+      pre: match[4] ?? null,
+    }
+  }
+
+  const compare = (a, b) => {
+    if (a.major !== b.major) return a.major < b.major ? -1 : 1
+    if (a.minor !== b.minor) return a.minor < b.minor ? -1 : 1
+    if (a.patch !== b.patch) return a.patch < b.patch ? -1 : 1
+    if (a.pre === b.pre) return 0
+    if (a.pre === null) return 1
+    if (b.pre === null) return -1
+    return a.pre < b.pre ? -1 : 1
+  }
+
+  const subject = parse(version)
+  if (subject === null) return false
+
+  return range.split('||').some(part => {
+    const bounds = part.trim().split(/\s+/u).filter(Boolean)
+    let ok = true
+    for (const bound of bounds) {
+      const operator = bound.startsWith('>=') ? '>=' : bound.startsWith('<') ? '<' : null
+      if (operator === null) return false
+      const edge = parse(bound.slice(operator.length))
+      if (edge === null) return false
+      const order = compare(subject, edge)
+      if (operator === '>=' && order < 0) ok = false
+      if (operator === '<' && order >= 0) ok = false
+    }
+    return ok
+  })
+}
 
 if (failures.length > 0) {
   process.stdout.write(`\n${failures.length} failing, ${passed} passing\n`)

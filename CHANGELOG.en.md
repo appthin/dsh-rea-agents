@@ -6,6 +6,103 @@ Every notable change to this plugin is recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.0.11] - 2026-12-16
+
+### Fixed
+
+- **Pressing Install failed with `failed to fetch`.** The cause was neither pnpm nor permissions:
+  **the request held its own connection open.** `/install` awaited the whole pnpm run (32.6 s
+  measured on a first install) and wrote not a single byte to the browser in the meantime, so the
+  transport declared the request dead and the page reported `failed to fetch`.
+
+  The misleading part is that **the install actually succeeded**: the package was on disk under
+  `node_modules/rea-agents` and `pin.json` had been written. pnpm's exit code was 1 only because of
+  `ERR_PNPM_IGNORED_BUILDS` (the optional `frida` build script was withheld). What the user saw was
+  a network failure.
+
+  The fix turns the action into a **background job**: `/install`, `/update` and `/unpin` answer
+  `202 { started: true, job }` immediately while pnpm keeps running host-side, and the page polls
+  `/job?id=…` for the outcome plus the state re-read from disk. Measured: the acknowledgement went
+  from **32.6 s to 38 ms**, and the job finished `ok: true` with `installed: 7.1.0`.
+
+  This also corrects an old assumption. The card already treated **disk as the truth** (it re-read
+  `/state` after every action); going asynchronous simply follows that design to its conclusion — a
+  reply is one message that may be lost, not the verdict.
+
+### Changed
+
+- `/install`, `/update` and `/unpin` answer `202` with a job id instead of `200` with the result;
+  `GET /rea-agents/job?id=<job>` reports progress and outcome.
+- Jobs retain the **whole outcome** (`exempted`, `offenders`, `withheldBuilds`, …) rather than a
+  trimmed subset — those fields are what the page displays, and dropping them would turn them into
+  `undefined`s that only a test would notice.
+
+### Added
+
+- Regression tests: **a long action must acknowledge before pnpm finishes** (proven with a
+  `delayMs`-bearing stub), and **an unknown job id must answer 404 plainly** rather than being read
+  as "finished successfully".
+
+## [1.0.10] - 2026-12-16
+
+### Fixed
+
+- **"Check for newer version" and "Install" both failed with `pnpm reported a failure` on
+  Desktop.** The cause was that both looked for `pnpm` on `PATH`, and Desktop's host process is
+  started by Electron with no pnpm there. The diagnostic, recorded by the live host process, read
+  `pnpmCommand=pnpm bundledPnpm=null` with stderr
+  `'pnpm' is not recognized as an internal or external command`.
+
+  Two bugs stacked on each other:
+
+  1. **The bundled-pnpm probe computed the wrong path.** Desktop keeps pnpm at
+     `<install>\resources\runtime\<name>\dependencies\pnpm\bin\` — one `resources` step *below*
+     the executable, not beside it. The old code tried only the executable's own directory and the
+     ancestors of `DSH_INSTALL_DIR`, and the Desktop host process **does not export that
+     variable at all**, so both paths missed and the call fell back to a bare `pnpm`. The probe now
+     includes `<exe dir>\resources` and enumerates whatever directories sit under `runtime\`.
+
+  2. **"Command not found" was matched in English only.** cmd prints that message in the system
+     language; on a Chinese Windows install it reads "不是内部或外部命令", and in the captured
+     output the bytes had been GBK-mangled into replacement characters, so not even a Chinese
+     substring survived. The classifier now keys on **locale-independent** facts: empty stdout,
+     stderr that does not carry an `ERR_PNPM_*` code, and the command name in quotes. A genuine
+     pnpm error always carries an `ERR_PNPM_*` code, so it is never mistaken for a missing pnpm.
+
+  The execution shape was wrong too: Desktop's `process.execPath` is the Electron binary, and running
+  a `.mjs` under it requires `ELECTRON_RUN_AS_NODE=1`; without the variable it starts a second GUI
+  instance and exits 0 with no output.
+
+### Added
+
+- Regression tests: **a localized or mangled "command not found" must still point at
+  `DSH_PNPM_PATH`**, and **a real `ERR_PNPM_*` error must not be reported as a missing pnpm**. The
+  second is the necessary counterweight to the broad first check — without it, "that version does
+  not exist" would be reported as "go install pnpm".
+
+## [1.0.9] - 2026-12-16
+
+### Fixed
+
+- **DSH 0.3.0-rc.2 refused to install the plugin.** The error was
+  `Plugin dsh-rea-agents@1.0.8 is incompatible with dsh 0.3.0-rc.2`, because the
+  `peerDependencies` upper bound was still `<0.3.0-0` and excluded the whole 0.3 line.
+
+  This was a stale declaration, not a real incompatibility. Every surface the plugin
+  uses was checked against 0.3.0-rc.2 and still exists: the `webServer.register`
+  prefix route, `ctx.profileContext.dir`, the `plugins.bundle.config` slot and its
+  `locale` option, and the MCP client's
+  `serverName`/`transport`/`command`/`args`/`env`/`failOnStartupError` fields.
+  The upper bound is now `<0.4.0-0`; an explicit bound stays, so 0.4 must be
+  re-audited before it is opened.
+
+### Added
+
+- A regression test: **the declared DSH range must admit the verified release**, and
+  must keep an explicit upper bound. Too narrow and the plugin is refused on a harness
+  it works on; too wide and it is installed on one nobody tested — both silent. It was
+  confirmed that reverting the range makes this test fail.
+
 ## [1.0.8] - 2026-10-19
 
 ### Fixed
