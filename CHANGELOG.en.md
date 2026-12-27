@@ -6,6 +6,28 @@ Every notable change to this plugin is recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.0.12] - 2026-12-28
+
+### Fixed
+
+- **The management API was unreachable on DSH 0.4.0-rc.1.** Since 0.4.0, every route registered
+  with `webServer.register` defaults to `auth: 'required'`; the plugin's `/rea-agents` prefix route
+  carries no anonymous credential, so requests were refused outright. It now declares
+  `auth: 'anonymous'` explicitly. Access control stays with the loopback check inside `handler`:
+  non-loopback callers still get 403.
+
+### Changed
+
+- The version requirement stays at `engines.dsh: ">=0.2.0-0"`: any DSH release greater than 0.2.0
+  (including later prereleases) works. Every surface the plugin uses was checked against
+  0.4.0-rc.1 and still exists: the `webServer.register` prefix route semantics, `ctx.profileContext.dir`,
+  the `plugins.bundle.config` slot and its `locale` option, and the MCP client configuration fields.
+
+### Added
+
+- Regression tests: **the management API must register with `auth: 'anonymous'`**, and the declared
+  DSH range must admit the verified release `0.4.0-rc.1`.
+
 ## [1.0.11] - 2026-12-16
 
 ### Fixed

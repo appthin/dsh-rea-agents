@@ -37,7 +37,7 @@ network path.
 ## Installation
 
 **Requirements:** DSH greater than V0.2.0 (i.e. `>=0.2.0-0`, including later releases such as
-0.3.0-rc.2, which is verified). The plugin itself requires Node >= 22.19.0; `rea-agents` declares
+0.4.0-rc.1, which is verified). The plugin itself requires Node >= 22.19.0; `rea-agents` declares
 `^22.19.0 || ^24.11.0 || >=26.0.0`, and the card reports a mismatch before you install.
 
 ### Option 1: install from the Plugins page (Desktop)

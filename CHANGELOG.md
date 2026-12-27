@@ -6,6 +6,26 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.0.12] - 2026-12-28
+
+### Fixed
+
+- **DSH 0.4.0-rc.1 上管理 API 不可达。** 0.4.0 起 `webServer.register` 的所有具名路由默认
+  `auth: 'required'`，本插件的 `/rea-agents` 前缀路由没有匿名凭证，请求会被直接拒绝。
+  现在显式声明 `auth: 'anonymous'`；访问控制仍由 `handler` 内的 loopback 检查负责，
+  非本机来源照旧返回 403。
+
+### Changed
+
+- 版本要求保持 `engines.dsh: ">=0.2.0-0"`，即 DSH 大于 0.2.0 的任意版本（含后续预发布版）
+  都可使用；已核对本插件用到的 `webServer.register` 前缀路由行为、`ctx.profileContext.dir`、
+  `plugins.bundle.config` 插槽及其 `locale` 选项、MCP 客户端配置字段在 0.4.0-rc.1 上均仍存在。
+
+### Added
+
+- 回归测试：**管理 API 必须以 `auth: 'anonymous'` 注册**；声明的 DSH 区间必须放行
+  实测版本 `0.4.0-rc.1`。
+
 ## [1.0.11] - 2026-12-16
 
 ### Fixed

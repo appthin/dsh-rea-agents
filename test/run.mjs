@@ -61,11 +61,13 @@ async function pretendInstalled(dir, version, engines = { node: '>=22.19.0' }) {
  */
 function mount(dir) {
   let handler
+  let route
   const effects = []
   const ctx = {
     webServer: {
-      register(route) {
-        handler = route.handler
+      register(registration) {
+        route = registration
+        handler = registration.handler
         return () => {}
       },
     },
@@ -123,7 +125,7 @@ function mount(dir) {
       await new Promise(resolve => setTimeout(resolve, 25))
     }
   }
-  return { call, effects }
+  return { call, effects, route }
 }
 
 /**
@@ -803,23 +805,39 @@ await test('the declared DSH range admits the release this plugin is verified on
   const range = manifest.engines?.dsh
   assert.equal(typeof range, 'string', 'the plugin must declare an engines.dsh range')
 
-  // 0.3.0-rc.2 is the release this plugin half was audited against: the
-  // `webServer.register` prefix route, `ctx.profileContext.dir`, the
+  // 0.4.0-rc.1 is the release this plugin half was audited against: the
+  // `webServer.register` prefix route (now explicitly `auth: 'anonymous'` since
+  // 0.4.0 defaults named routes to `required`), `ctx.profileContext.dir`, the
   // `plugins.bundle.config` slot and its `locale` option, and the MCP client's
   // `serverName`/`transport`/`command`/`args`/`env`/`failOnStartupError` fields
   // all still exist there. The range has to admit it.
-  const verified = '0.3.0-rc.2'
+  const verified = '0.4.0-rc.1'
   const admitted = satisfiesRange(verified, range)
   assert.ok(admitted, `the declared range ${JSON.stringify(range)} must admit ${verified}`)
 
   // The plugin supports everything above 0.2.0 (including later prereleases
-  // such as 0.3.0-rc.2), so the range is intentionally open-ended: no upper bound.
+  // such as 0.4.0-rc.1), so the range is intentionally open-ended: no upper bound.
   assert.doesNotMatch(range, /<\d/u, 'the range must not impose an upper bound')
+})
+
+await test('registers its management API as an anonymous route', async () => {
+  // DSH 0.4.0 defaults every named route to `auth: 'required'`, which leaves a
+  // route meant for the local card unreachable unless it opts into anonymity.
+  // The plugin's own loopback check remains the access control.
+  const dir = await makeProfile()
+  try {
+    const { route } = mount(dir)
+    assert.equal(route.auth, 'anonymous')
+    assert.equal(route.kind, 'prefix')
+    assert.equal(route.path, '/rea-agents')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 /**
  * Decide whether one version satisfies a range, using the same comparator the
- * harness applies (`includePrerelease`, so `0.3.0-rc.2` can be admitted by a
+ * harness applies (`includePrerelease`, so `0.4.0-rc.1` can be admitted by a
  * range built from prerelease bounds).
  *
  * Implemented here rather than imported so the suite keeps working on a machine
